@@ -6,7 +6,6 @@ name: Build Eaglercraft 26.2
 # Test builds (every push that changes mods/ or loader/, and manual runs): faster, lighter compression,
 # readable names in crash reports, published as a pre-release. Release builds (push a tag like v1.0, or a manual run with "release"
 # ticked): maximum compression, published as a normal release.
-
 on:
   push:
     branches: [main]
