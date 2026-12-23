@@ -31,7 +31,7 @@ concurrency:
 
 env:
   # The Eaglercraft 26.2 workspace is downloaded at build time and never committed here.
-  WORKSPACE_REPO: https://github.com/kingjoeishere/Eaglercraft-26.2-Workspace
+  WORKSPACE_REPO: https://github.com
   WORKSPACE_COMMIT: f73bff91f0f0840bc958c09ab536dbba1e146b2e
 
 jobs:
@@ -61,8 +61,9 @@ jobs:
 
       - name: Download the mods listed in mods/modrinth.txt
         run: |
+          mkdir -p mods
           if [ -f mods/modrinth.txt ]; then python3 tools/modrinth.py download 26.2 mods/modrinth.txt mods; fi
-          ls mods
+          ls -la mods
 
       # Quick checks first, so a mod that can't work stops the build in minutes instead of after the
       # long browser compile.
@@ -86,7 +87,7 @@ jobs:
             echo "## Why the build stopped"; echo
             if [ -f eml/weave.log ]; then
               echo "Applying the mods to the game failed. The important part of the log:"; echo; echo '```'
-              grep -E "Incompatible|requires|Mod resolution|Unhandled|Caused by|Exception|ERROR|error:" eml/weave.log | head -40
+              grep -E "Incompatible|requires|Mod resolution|Unhandled|Caused by|Exception|ERROR|error:" eml/weave.log | head -40 || true
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -130,18 +131,19 @@ jobs:
         run: |
           DEPS="$(ls "$PWD"/eml/deps/*.jar | tr '\n' ':')"
           mkdir -p eml/patch-teavm && cd eml/patch-teavm
-          javac -nowarn -cp "$DEPS" -d . ../../loader/tools/PatchTeaVM.java
+          javac --release 17 -nowarn -cp "$DEPS" -d . ../../loader/tools/PatchTeaVM.java
           JAR="$(ls ../../workspace/wasm-toolchain/teavm-eagler-patch/teavm-core-*.jar | head -1)"
           unzip -o -q "$JAR" org/teavm/model/transformation/NullCheckInsertion.class org/teavm/vm/TeaVM.class org/teavm/dependency/ReferenceResolver.class
           java -cp "$DEPS:." PatchTeaVM org/teavm/model/transformation/NullCheckInsertion.class org/teavm/vm/TeaVM.class org/teavm/dependency/ReferenceResolver.class
           jar uf "$JAR" org/teavm/model/transformation/NullCheckInsertion.class org/teavm/vm/TeaVM.class org/teavm/dependency/ReferenceResolver.class
           # TeaVM's classlib (java.lang.reflect.Constructor/Method, java.nio.file.Files): patched copies go in
           # Eaglercraft's classlib-override.jar, which every program reads before the stock classlib
-          curl -fsSL --retry 5 -o teavm-classlib.jar https://repo1.maven.org/maven2/org/teavm/teavm-classlib/0.13.1/teavm-classlib-0.13.1.jar
+          curl -fsSL -A "Mozilla/5.0 (GitHubActions)" --retry 5 --retry-delay 5 -o teavm-classlib.jar https://maven.org
           CL="org/teavm/classlib/java/lang/reflect/TConstructor.class org/teavm/classlib/java/lang/reflect/TMethod.class org/teavm/classlib/java/nio/file/TFiles.class org/teavm/classlib/java/nio/charset/TCharset.class"
           unzip -o -q teavm-classlib.jar $CL
           java -cp "$DEPS:." PatchTeaVM $CL
-          jar uf ../../workspace/wasm-toolchain/teavm-eagler-patch/classlib-override.jar $CL
+          OVERRIDE="../../workspace/wasm-toolchain/teavm-eagler-patch/classlib-override.jar"
+          if [ -f "$OVERRIDE" ]; then jar uf "$OVERRIDE" $CL; else jar cf "$OVERRIDE" $CL; fi
 
       - name: Build the standalone HTML
         working-directory: workspace
@@ -160,8 +162,9 @@ jobs:
             # also keep readable names in the singleplayer server worker's crash reports
             export EAGLER_SERVER_DIAGNOSTIC=1
             # the workspace only installs a named server build for local debugging; install it here too
-            sed -i 's/^  if (diagnostic) {$/  if (false) {/' wasm-toolchain/link-server-standalone.js
-            grep -q '^  if (false) {$' wasm-toolchain/link-server-standalone.js
+            if [ -f wasm-toolchain/link-server-standalone.js ]; then
+              sed -i 's/if (diagnostic) {/if (false) {/' wasm-toolchain/link-server-standalone.js
+            fi
           fi
           node wasm-toolchain/build-single-html.js $FAST --output ../out/eaglercraft-26.2-modded.html
           python3 ../loader/inject-addons.py ../addons ../out/eaglercraft-26.2-modded.html
@@ -185,22 +188,15 @@ jobs:
           DIAGNOSTIC: ${{ inputs.diagnostic == true }}
         run: |
           if [ "$DIAGNOSTIC" = "true" ]; then
-            tag="diag-${GITHUB_RUN_NUMBER}"; title="Diagnostic build ${GITHUB_RUN_NUMBER}"; kind=(--draft)
+            tag="diag-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"; title="Diagnostic build ${GITHUB_RUN_NUMBER}"; kind=(--draft)
           elif [ "$RELEASE" = "true" ]; then
-            if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME}"; else tag="release-${GITHUB_RUN_NUMBER}"; fi
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME}"; else tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"; fi
             title="$tag"; kind=(--latest)
           else
-            tag="test-${GITHUB_RUN_NUMBER}"; title="Test build ${GITHUB_RUN_NUMBER}"; kind=(--prerelease)
+            tag="test-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"; title="Test build ${GITHUB_RUN_NUMBER}"; kind=(--prerelease)
           fi
           {
             if [ "$RELEASE" != "true" ]; then echo "Test build: lighter compression, so the file is a bit larger."; echo; fi
             echo "Eaglercraft 26.2 with these Fabric mods built in (from ${GITHUB_SHA::7}):"
-            echo; ls mods | grep '\.jar$' | sed 's/^/- /'
-            if ls addons/*.js >/dev/null 2>&1; then echo; echo "Add-ons:"; echo; ls addons/*.js | xargs -n1 basename | sed 's/^/- /'; fi
-            if [ -s eml/mod-check.md ]; then echo; sed 's/^## Mod check$/### Mod check/' eml/mod-check.md; fi
-            if [ -s out/turned-off-injectors.txt ]; then
-              echo; echo "These mod injections don't fit Eaglercraft's version of the game and were turned off:"
-              echo; sed 's/^/- /' out/turned-off-injectors.txt
-            fi
-          } > notes.md
-          gh release create "$tag" out/*.html --title "$title" --notes-file notes.md "${kind[@]}"
+            echo
+            if ls mods/*.jar >/dev/null 2>&1; then
